@@ -9,3 +9,12 @@ uv run cycle_pushover_sounds.py --interactive --skip-none
 
 # Target a single device
 uv run cycle_pushover_sounds.py --device iphone --delay 5
+
+# Cycle all sounds using .env defaults
+uv run cycle_pushover_sounds.py
+
+# Play one or more specific sounds (overrides PUSHOVER_SOUND)
+uv run cycle_pushover_sounds.py -s bugle siren
+
+# Force non-interactive mode even if PUSHOVER_INTERACTIVE=true in .env
+uv run cycle_pushover_sounds.py --no-interactive --delay 5

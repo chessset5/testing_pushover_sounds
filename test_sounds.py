@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cycle through all available Pushover notification sounds using a .env file."""
+"""Cycle through Pushover notification sounds or trigger specific ones using a .env file."""
 
 import argparse
 import json
@@ -13,13 +13,6 @@ from pathlib import Path
 
 SOUNDS_URL = "https://api.pushover.net/1/sounds.json"
 MESSAGES_URL = "https://api.pushover.net/1/messages.json"
-
-
-def parse_bool_env(name: str, default: bool = False) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def load_dotenv(env_path: Path, override: bool = False) -> None:
@@ -56,6 +49,33 @@ def load_dotenv(env_path: Path, override: bool = False) -> None:
 
         if override or key not in os.environ:
             os.environ[key] = value
+
+
+def parse_bool_env(name: str, default: bool = False) -> bool:
+    """Parse a boolean environment variable."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def parse_float_env(name: str, default: float) -> float:
+    """Parse a float environment variable, falling back to default on invalid values."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw.strip())
+    except ValueError:
+        return default
+
+
+def parse_csv_env(name: str) -> list[str]:
+    """Parse a comma-separated environment variable into a cleaned list."""
+    raw = os.environ.get(name)
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 def fetch_sounds(api_token: str) -> dict[str, str]:
@@ -98,31 +118,47 @@ def send_notification(
 def main() -> int:
     script_dir = Path(__file__).resolve().parent
     load_dotenv(script_dir / ".env")
+
     interactive_default = parse_bool_env("PUSHOVER_INTERACTIVE", default=False)
+    skip_none_default = parse_bool_env("PUSHOVER_SKIP_NONE", default=False)
+    delay_default = parse_float_env("PUSHOVER_DELAY", default=4.0)
+    env_sounds = parse_csv_env("PUSHOVER_SOUND")
 
     parser = argparse.ArgumentParser(
-        description="Send a test notification for every Pushover sound."
+        description="Send a test notification for Pushover sounds."
     )
     parser.add_argument(
         "--token",
         default=os.environ.get("PUSHOVER_API_TOKEN"),
-        help="Pushover application API token (or set PUSHOVER_API_TOKEN in .env).",
+        help="Pushover application API token (or PUSHOVER_API_TOKEN in .env).",
     )
     parser.add_argument(
         "--user",
         default=os.environ.get("PUSHOVER_USER_KEY"),
-        help="Pushover user/group key (or set PUSHOVER_USER_KEY in .env).",
+        help="Pushover user/group key (or PUSHOVER_USER_KEY in .env).",
     )
     parser.add_argument(
         "--device",
         default=os.environ.get("PUSHOVER_DEVICE"),
-        help="Optional specific device name to target.",
+        help="Optional specific device name to target (or PUSHOVER_DEVICE in .env).",
+    )
+    parser.add_argument(
+        "--sound",
+        "-s",
+        nargs="+",
+        default=None,
+        help="One or more sound keys to play instead of all sounds (or PUSHOVER_SOUND in .env).",
+    )
+    parser.add_argument(
+        "--strict-sound",
+        action="store_true",
+        help="Fail if a requested sound key is not in Pushover's /1/sounds.json list.",
     )
     parser.add_argument(
         "--delay",
         type=float,
-        default=4.0,
-        help="Seconds to wait between notifications (default: 4.0).",
+        default=delay_default,
+        help=f"Seconds to wait between notifications (default: {delay_default}).",
     )
     parser.add_argument(
         "--interactive",
@@ -132,8 +168,9 @@ def main() -> int:
     )
     parser.add_argument(
         "--skip-none",
-        action="store_true",
-        help="Skip the silent 'none' sound.",
+        action=argparse.BooleanOptionalAction,
+        default=skip_none_default,
+        help="Skip the silent 'none' sound (default from PUSHOVER_SKIP_NONE in .env).",
     )
     args = parser.parse_args()
 
@@ -144,29 +181,68 @@ def main() -> int:
         )
         return 1
 
+    requested_sounds = args.sound if args.sound is not None else env_sounds
+
+    sounds: dict[str, str] = {}
     try:
         sounds = fetch_sounds(args.token)
     except urllib.error.HTTPError as exc:
-        print(f"HTTP error fetching sounds: {exc.code} {exc.reason}", file=sys.stderr)
-        return 1
+        if not requested_sounds or args.strict_sound:
+            print(
+                f"HTTP error fetching sounds: {exc.code} {exc.reason}",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"Warning: Could not fetch sounds list ({exc.code} {exc.reason}); proceeding with requested keys.",
+            file=sys.stderr,
+        )
     except Exception as exc:
-        print(f"Error fetching sounds: {exc}", file=sys.stderr)
-        return 1
+        if not requested_sounds or args.strict_sound:
+            print(f"Error fetching sounds: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"Warning: Could not fetch sounds list ({exc}); proceeding with requested keys.",
+            file=sys.stderr,
+        )
 
-    items = [
-        (key, name)
-        for key, name in sounds.items()
-        if not (args.skip_none and key == "none")
-    ]
+    if requested_sounds:
+        items: list[tuple[str, str]] = []
+        for raw_key in requested_sounds:
+            key = raw_key.strip()
+            if not key:
+                continue
+            if args.skip_none and key == "none":
+                continue
+            if sounds and key not in sounds:
+                msg = f"Unknown sound key '{key}'."
+                if args.strict_sound:
+                    print(f"Error: {msg}", file=sys.stderr)
+                    return 1
+                print(f"Warning: {msg} Sending anyway.", file=sys.stderr)
+            items.append((key, sounds.get(key, key)))
+    else:
+        items = [
+            (key, name)
+            for key, name in sounds.items()
+            if not (args.skip_none and key == "none")
+        ]
+
     total = len(items)
-    print(f"Found {total} sounds.\n")
+    if total == 0:
+        print("No sounds to send.")
+        return 0
 
+    print(f"Sending {total} sound(s)...\n")
+
+    failures = 0
     for index, (sound_key, sound_name) in enumerate(items, start=1):
         print(f"[{index}/{total}] {sound_name} ({sound_key})", end="", flush=True)
         try:
             send_notification(args.token, args.user, sound_key, sound_name, args.device)
             print(" -> sent")
         except Exception as exc:
+            failures += 1
             print(f" -> FAILED: {exc}")
 
         if index < total:
@@ -175,8 +251,8 @@ def main() -> int:
             else:
                 time.sleep(args.delay)
 
-    print("\nDone.")
-    return 0
+    print(f"\nDone. ({total - failures}/{total} sent)")
+    return 1 if failures and total == 1 else 0
 
 
 if __name__ == "__main__":
