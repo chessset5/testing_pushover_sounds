@@ -15,6 +15,13 @@ SOUNDS_URL = "https://api.pushover.net/1/sounds.json"
 MESSAGES_URL = "https://api.pushover.net/1/messages.json"
 
 
+def parse_bool_env(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def load_dotenv(env_path: Path, override: bool = False) -> None:
     """Load KEY=VALUE pairs from a .env file into os.environ."""
     if not env_path.is_file():
@@ -91,6 +98,7 @@ def send_notification(
 def main() -> int:
     script_dir = Path(__file__).resolve().parent
     load_dotenv(script_dir / ".env")
+    interactive_default = parse_bool_env("PUSHOVER_INTERACTIVE", default=False)
 
     parser = argparse.ArgumentParser(
         description="Send a test notification for every Pushover sound."
@@ -118,8 +126,9 @@ def main() -> int:
     )
     parser.add_argument(
         "--interactive",
-        action="store_true",
-        help="Wait for Enter before playing the next sound instead of using a timer.",
+        action=argparse.BooleanOptionalAction,
+        default=interactive_default,
+        help="Wait for Enter between sounds (default from PUSHOVER_INTERACTIVE in .env).",
     )
     parser.add_argument(
         "--skip-none",
